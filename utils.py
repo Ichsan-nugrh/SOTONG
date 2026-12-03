@@ -12,6 +12,10 @@ import torch.nn as nn
 import torch.nn.functional as F
 from openai import OpenAI
 import streamlit as st
+import io
+from PIL import Image
+import matplotlib.pyplot as plt
+
 
 # KONFIGURASI
 DB_NAME = os.path.join(tempfile.gettempdir(), "sotong_chat.db")
@@ -125,12 +129,21 @@ def validate_image_with_ai(client, vision_model, uploaded_file):
     base64_image = base64.b64encode(uploaded_file.read()).decode('utf-8')
     prompt_teks = load_prompt("vision_system.txt")
     
-    response = client.chat.completions.create(
-        model=vision_model,
-        messages=[{"role": "user", "content": [{"type": "text", "text": prompt_teks}, {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{base64_image}"}}]}],
-        max_tokens=10, temperature=0.0
-    )
-    return "YA" in response.choices[0].message.content.strip().upper()
+    try:
+        response = client.chat.completions.create(
+            model=vision_model,
+            messages=[{"role": "user", "content": [{"type": "text", "text": prompt_teks}, {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{base64_image}"}}]}],
+            max_tokens=10, temperature=0.0
+        )
+        return "YA" in response.choices[0].message.content.strip().upper()
+    except Exception as e:
+        error_str = str(e)
+        # Cek error Rate Limit (429)
+        if "429" in error_str:
+            return "LIMIT_EXCEEDED"
+        else:
+            print(f"Error validasi: {e}")
+            return False
 
 def predict_image(uploaded_file, cls_models, model_seg, class_names, device):
     uploaded_file.seek(0)
@@ -169,3 +182,22 @@ def get_chat_response(client, model_name, system_context, chat_history):
     for chunk in stream:
         if chunk.choices[0].delta.content:
             yield chunk.choices[0].delta.content
+
+# 6. FUNGSI KONVERSI GAMBAR MATPLOTLIB (BASE64)
+def fig_to_base64(fig):
+    # Mengubah gambar Matplotlib menjadi string Base64
+    buf = io.BytesIO()
+    # Simpan gambar ke buffer dengan format PNG
+    fig.savefig(buf, format="png", bbox_inches='tight')
+    buf.seek(0)
+    # Encode ke base64
+    img_str = base64.b64encode(buf.read()).decode('utf-8')
+    # Bersihkan memori
+    plt.close(fig)
+    return img_str
+
+def base64_to_fig(img_str):
+    # Mengubah string Base64 kembali menjadi gambar PIL
+    img_bytes = base64.b64decode(img_str)
+    img = Image.open(io.BytesIO(img_bytes))
+    return img

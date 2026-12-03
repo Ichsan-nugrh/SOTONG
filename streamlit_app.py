@@ -70,8 +70,9 @@ if "messages" not in st.session_state:
     else:
         st.session_state.messages = db_messages
 
-# 5. LOGIKA ANALISIS GAMBAR
+# 5. LOGIKA ANALISIS GAMBAR & AUTO-EXPLAIN
 if uploaded_file is not None and 'analyze_btn' in locals() and analyze_btn:
+    # Tampilkan pesan user (seolah-olah user mengirim gambar)
     with st.chat_message("user"):
         st.write("Tolong analisis gambar MRI ini.")
         st.image(uploaded_file, width=200)
@@ -79,32 +80,56 @@ if uploaded_file is not None and 'analyze_btn' in locals() and analyze_btn:
     st.session_state.messages.append({"role": "user", "content": "Tolong analisis gambar MRI ini."})
     utils.save_message(current_session_id, "user", "Tolong analisis gambar MRI ini.")
 
+    # Proses Prediksi
     with st.chat_message("assistant"):
         with st.spinner("Membaca gambar dan menganalisis jaringan otak..."):
             try:
-                is_valid = utils.validate_image_with_ai(client, VISION_MODEL, uploaded_file)
+                # LANGSUNG PREDIKSI MENGGUNAKAN MODEL DEEP LEARNING
+                label, conf, img_orig, img_overlay = utils.predict_image(uploaded_file, cls_models, model_seg, class_names, device)
                 
-                if not is_valid:
-                    st.error("❌ Maaf, ini sepertinya bukan gambar MRI otak.")
-                    st.session_state.messages.append({"role": "assistant", "content": "Maaf, gambar ini bukan MRI otak."})
-                    utils.save_message(current_session_id, "assistant", "Maaf, gambar ini bukan MRI otak.")
-                else:
-                    label, conf, img_orig, img_overlay = utils.predict_image(uploaded_file, cls_models, model_seg, class_names, device)
+                # Cek Threshold Keyakinan
+                if label == "Tidak Diketahui":
+                    msg = f"❌ Sistem tidak yakin ini citra MRI(Keyakinan: {conf*100:.1f}%). Silakan unggah gambar MRI dengan kualitas lebih baik."
                     
-                    if label == "Tidak Diketahui":
-                        st.error(f"❌ Sistem tidak yakin ini MRI (Keyakinan: {conf*100:.1f}%).")
-                        msg = f"Sistem tidak yakin ini MRI (Keyakinan: {conf*100:.1f}%)."
-                    else:
-                        st.success(f"**Hasil Klasifikasi:** {label} ({conf*100:.1f}%)")
-                        st.session_state['ml_images'] = {"original": img_orig, "overlay": img_overlay}
-                        
-                        msg = f"Berdasarkan analisis sistem, terdeteksi **{label}** dengan keyakinan {conf*100:.1f}%. Area tumor telah disegmentasi (warna merah)."
-                    
-                    st.session_state['ml_result'] = {"label": label, "confidence": conf}
+                    # Simpan pesan error ke session dan database
                     st.session_state.messages.append({"role": "assistant", "content": msg})
                     utils.save_message(current_session_id, "assistant", msg)
-                    st.session_state['trigger_auto_explain'] = True 
+                    
+                    # Paksa refresh halaman agar loading hilang dan input chat kembali
+                    st.rerun() 
+                    
+                else:
+                    
+                    # JIKA VALID, TAMPILKAN HASIL & MINTA PENJELASAN AI
+                    st.session_state['ml_result'] = {"label": label, "confidence": conf}
+                    
+                    # Buat gambar Matplotlib
+                    fig, axes = plt.subplots(1, 2, figsize=(8, 3))
+                    axes[0].imshow(img_orig, cmap='gray'); axes[0].set_title('MRI Original'); axes[0].axis('off')
+                    axes[1].imshow(img_overlay); axes[1].set_title('Segmentasi Tumor'); axes[1].axis('off')
+                    
+                    # Tampilkan di UI
+                    st.pyplot(fig)
+                    st.markdown(f"**Hasil Klasifikasi:** {label} ({conf*100:.1f}%)")
+                    
+                    # Minta penjelasan ke LLM
+                    hasil_analisis = f"Hasil klasifikasi: {label} ({conf*100:.1f}%)"
+                    system_context = utils.load_prompt("chat_system.txt", hasil_analisis=hasil_analisis)
+                    auto_prompt = "Tolong jelaskan secara detail hasil klasifikasi ini, dan kaitkan dengan area tumor yang terlihat pada segmentasi (warna merah)."
+                    
+                    bot_reply = st.write_stream(utils.get_chat_response(
+                        client, PRIMARY_MODEL, system_context, 
+                        [{"role": "user", "content": auto_prompt}] # Cukup kirim prompt ini saja
+                    ))
+                    
+                    # Simpan gambar sebagai Base64 ke dalam teks pesan
+                    img_base64 = utils.fig_to_base64(fig)
+                    final_msg = f"![segmentasi](data:image/png;base64,{img_base64})\n\n**Hasil Klasifikasi:** {label} ({conf*100:.1f}%)\n\n{bot_reply}"
+                    
+                    st.session_state.messages.append({"role": "assistant", "content": final_msg})
+                    utils.save_message(current_session_id, "assistant", final_msg)
                     st.rerun()
+
             except Exception as e:
                 st.error(f"Gagal memproses gambar: {e}")
 
@@ -112,41 +137,8 @@ if uploaded_file is not None and 'analyze_btn' in locals() and analyze_btn:
 for message in st.session_state.messages:
     with st.chat_message(message["role"]):
         st.markdown(message["content"])
-        
-        # Cek jika pesan ini adalah hasil analisis, maka tampilkan gambarnya
-        if message["role"] == "assistant" and "Berdasarkan analisis sistem" in message["content"]:
-            if st.session_state.get('ml_images'):
-                imgs = st.session_state['ml_images']
-                fig, axes = plt.subplots(1, 2, figsize=(8, 3))
-                axes[0].imshow(imgs['original'], cmap='gray'); axes[0].set_title('MRI Original'); axes[0].axis('off')
-                axes[1].imshow(imgs['overlay']); axes[1].set_title('Segmentasi Tumor'); axes[1].axis('off')
-                st.pyplot(fig)
 
-# 7. AUTO-EXPLAIN
-if st.session_state.get('trigger_auto_explain', False):
-    st.session_state['trigger_auto_explain'] = False 
-    
-    auto_prompt = "Tolong jelaskan secara detail hasil klasifikasi dan segmentasi tersebut, serta apa artinya bagi saya."
-    st.session_state.messages.append({"role": "user", "content": auto_prompt})
-    utils.save_message(current_session_id, "user", auto_prompt)
-    
-    with st.chat_message("user"):
-        st.markdown(auto_prompt)
-        
-    with st.chat_message("assistant"):
-        with st.spinner("Menyiapkan penjelasan..."):
-            ml_result = st.session_state.get('ml_result', None)
-            hasil_analisis = f"Hasil klasifikasi: {ml_result['label']} ({ml_result['confidence']*100:.1f}%)"
-            system_context = utils.load_prompt("chat_system.txt", hasil_analisis=hasil_analisis)
-            
-            try:
-                bot_reply = st.write_stream(utils.get_chat_response(client, PRIMARY_MODEL, system_context, st.session_state.messages[-10:]))
-                st.session_state.messages.append({"role": "assistant", "content": bot_reply})
-                utils.save_message(current_session_id, "assistant", bot_reply)
-            except Exception as e:
-                st.error(f"Gagal menghubungi AI: {e}")
-
-# 8. INPUT CHAT MANUAL
+# 7. INPUT CHAT MANUAL
 if prompt := st.chat_input("Tanya apa saja tentang hasil MRI..."):
     st.session_state.messages.append({"role": "user", "content": prompt})
     utils.save_message(current_session_id, "user", prompt)
