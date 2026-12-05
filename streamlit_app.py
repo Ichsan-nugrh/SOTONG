@@ -84,22 +84,19 @@ if uploaded_file is not None and 'analyze_btn' in locals() and analyze_btn:
     with st.chat_message("assistant"):
         with st.spinner("Membaca gambar dan menganalisis jaringan otak..."):
             try:
-                # LANGSUNG PREDIKSI MENGGUNAKAN MODEL DEEP LEARNING
-                label, conf, img_orig, img_overlay = utils.predict_image(uploaded_file, cls_models, model_seg, class_names, device)
-                
+                # PREDIKSI MENGGUNAKAN MODEL DEEP LEARNING
+                label, conf, img_orig, img_overlay = utils.predict_image(uploaded_file, cls_models, model_seg, class_names, device)                
+                # Hitung luas tumor
+                tumor_area_mm2 = utils.calculate_tumor_area(img_overlay[:, :, 0], img_orig.shape) 
+
                 # Cek Threshold Keyakinan
                 if label == "Tidak Diketahui":
-                    msg = f"❌ Sistem tidak yakin ini citra MRI(Keyakinan: {conf*100:.1f}%). Silakan unggah gambar MRI dengan kualitas lebih baik."
-                    
-                    # Simpan pesan error ke session dan database
+                    msg = f"❌ Sistem tidak yakin ini citra MRI (Keyakinan: {conf*100:.1f}%). Silakan unggah gambar MRI dengan kualitas lebih baik."
                     st.session_state.messages.append({"role": "assistant", "content": msg})
                     utils.save_message(current_session_id, "assistant", msg)
-                    
-                    # Paksa refresh halaman agar loading hilang dan input chat kembali
                     st.rerun() 
                     
                 else:
-                    
                     # JIKA VALID, TAMPILKAN HASIL & MINTA PENJELASAN AI
                     st.session_state['ml_result'] = {"label": label, "confidence": conf}
                     
@@ -110,21 +107,24 @@ if uploaded_file is not None and 'analyze_btn' in locals() and analyze_btn:
                     
                     # Tampilkan di UI
                     st.pyplot(fig)
+                    
+                    # TAMPILKAN HASIL KLASIFIKASI DAN LUAS TUMOR DI UI
                     st.markdown(f"**Hasil Klasifikasi:** {label} ({conf*100:.1f}%)")
-                    
+                    st.markdown(f"**Estimasi Luas Area Tumor:** ± {tumor_area_mm2} mm²")
+                                        
                     # Minta penjelasan ke LLM
-                    hasil_analisis = f"Hasil klasifikasi: {label} ({conf*100:.1f}%)"
+                    hasil_analisis = f"Hasil klasifikasi: {label} ({conf*100:.1f}%) dengan estimasi luas area {tumor_area_mm2} mm²."
                     system_context = utils.load_prompt("chat_system.txt", hasil_analisis=hasil_analisis)
-                    auto_prompt = "Tolong jelaskan secara detail hasil klasifikasi ini, dan kaitkan dengan area tumor yang terlihat pada segmentasi (warna merah)."
-                    
+                    auto_prompt = "Tolong jelaskan secara detail hasil klasifikasi ini, kaitkan dengan area tumor yang terlihat pada segmentasi (warna merah), dan jelaskan arti dari estimasi luas area tersebut."
+
                     bot_reply = st.write_stream(utils.get_chat_response(
                         client, PRIMARY_MODEL, system_context, 
-                        [{"role": "user", "content": auto_prompt}] # Cukup kirim prompt ini saja
+                        [{"role": "user", "content": auto_prompt}]
                     ))
                     
-                    # Simpan gambar sebagai Base64 ke dalam teks pesan
+                    # Simpan gambar dan teks ke database
                     img_base64 = utils.fig_to_base64(fig)
-                    final_msg = f"![segmentasi](data:image/png;base64,{img_base64})\n\n**Hasil Klasifikasi:** {label} ({conf*100:.1f}%)\n\n{bot_reply}"
+                    final_msg = f"![segmentasi](data:image/png;base64,{img_base64})\n\n**Hasil Klasifikasi:** {label} ({conf*100:.1f}%)\n\n **Estimasi Luas Area Tumor:** ± {tumor_area_mm2} mm²\n\n{bot_reply}"
                     
                     st.session_state.messages.append({"role": "assistant", "content": final_msg})
                     utils.save_message(current_session_id, "assistant", final_msg)

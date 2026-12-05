@@ -175,6 +175,28 @@ def predict_image(uploaded_file, cls_models, model_seg, class_names, device):
 
     return pred_label, confidence, gray, overlay
 
+def calculate_tumor_area(seg_mask, original_shape):
+    # Menghitung estimasi luas tumor berdasarkan mask segmentasi.
+    # original_shape: (height, width) dari gambar asli sebelum di-resize.
+    if seg_mask is None:
+        return 0.0
+    
+    # Hitung jumlah piksel tumor pada mask 256x256
+    tumor_pixels = np.sum(seg_mask > 0.5)
+    
+    # Hitung rasio area
+    total_pixels_mask = 256 * 256
+    area_ratio = tumor_pixels / total_pixels_mask
+    
+    # Estimasi luas pada gambar asli
+    # Asumsikan gambar asli memiliki skala 1 piksel = 0.5 mm
+    pixel_spacing_mm = 0.5 
+    
+    original_area_mm2 = original_shape[0] * original_shape[1] * (pixel_spacing_mm ** 2)
+    tumor_area_mm2 = area_ratio * original_area_mm2
+    
+    return round(tumor_area_mm2, 2)
+
 # 5. API GROQ (CHAT)
 def get_chat_response(client, model_name, system_context, chat_history):
     messages_for_groq = [{"role": "system", "content": system_context}] + chat_history
